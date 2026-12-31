@@ -131,6 +131,7 @@ export function newGame(): GameState {
     marketFactor: 1,
     orders: createOrders(),
     activeOrderId: null,
+    menuPresets: [],
     upgrades: { stoves: 1, steamers: 4, tables: 10, bowls: 120, canopy: false, fridge: false, vehicle: '三轮车', permit: false, apprentice: false },
     eventRun: null,
     completed: 0,
@@ -233,6 +234,29 @@ export function toggleDish(state: GameState, id: string, dishId: string): GameSt
   return updateOrder(state, id, { menu });
 }
 
+export function saveMenuPreset(state: GameState, name: string, dishIds: string[]): GameState {
+  const cleanName = name.trim().slice(0, 18);
+  const validIds = [...new Set(dishIds)].filter((id) => DISHES.some((dish) => dish.id === id));
+  if (!cleanName || validIds.length === 0) return state;
+  const existing = state.menuPresets.find((preset) => preset.name === cleanName);
+  const preset = { id: existing?.id ?? `preset-${Date.now().toString(36)}`, name: cleanName, dishIds: validIds };
+  const menuPresets = existing
+    ? state.menuPresets.map((item) => item.id === existing.id ? preset : item)
+    : [...state.menuPresets, preset].slice(-8);
+  return appendLog({ ...state, menuPresets }, `存下菜单套餐“${cleanName}”，以后可直接套用。`);
+}
+
+export function applyMenuPreset(state: GameState, orderId: string, presetId: string): GameState {
+  const order = getOrder(state, orderId);
+  const preset = state.menuPresets.find((item) => item.id === presetId);
+  if (!preset || !['lead', 'negotiated'].includes(order.status)) return state;
+  return updateOrder(state, orderId, { menu: [...preset.dishIds] });
+}
+
+export function removeMenuPreset(state: GameState, presetId: string): GameState {
+  return { ...state, menuPresets: state.menuPresets.filter((preset) => preset.id !== presetId) };
+}
+
 export function negotiate(state: GameState, id: string): GameState {
   const order = getOrder(state, id);
   if (order.status !== 'lead') return state;
@@ -294,15 +318,26 @@ function processNewDay(state: GameState): GameState {
     seed: nextSeed(state.seed),
   };
   const missed: string[] = [];
+  const breached: string[] = [];
+  const lostIds: string[] = [];
   next.orders = next.orders.map((order) => {
     if (order.date < newDay && !['completed', 'lost'].includes(order.status)) {
       missed.push(order.host);
-      if (order.deposit > 0) next.cash -= order.deposit;
+      lostIds.push(order.id);
+      if (['signed', 'purchased', 'ready'].includes(order.status)) {
+        breached.push(order.host);
+        if (order.deposit > 0) next.cash -= order.deposit;
+      }
       return { ...order, status: 'lost' as OrderStatus };
     }
     return order;
   });
-  if (missed.length) next.reputation = Math.max(0, next.reputation - missed.length * 5);
+  if (breached.length) next.reputation = Math.max(0, next.reputation - breached.length * 5);
+  if (next.eventRun && lostIds.includes(next.eventRun.orderId)) next.eventRun = null;
+  if (missed.length) {
+    const breachNote = breached.length ? `，其中 ${breached.length} 单已签约，按约退还订金。` : '，未签约的信儿自然过期。';
+    next.log = [`错过 ${missed.join('、')} 的订单${breachNote}`, ...next.log];
+  }
   return next;
 }
 
@@ -366,7 +401,7 @@ export function eventAction(state: GameState, action: 'focus' | 'runner' | 'frui
   if (!run || run.finished || run.pendingEvent || run.actionUsed) return state;
   if (action === 'fruit') {
     if (state.cash < 80) return state;
-    return { ...state, cash: state.cash - 80, eventRun: { ...run, cold: clamp(run.cold - 10, 0, 100), quality: run.quality + 1, actionUsed: true, log: [`送果盘安抚前厅，冷场值下降。`, ...run.log] } };
+    return { ...state, cash: state.cash - 80, eventRun: { ...run, cold: clamp(run.cold - 10, 0, 100), quality: clamp(run.quality + 1, 20, 100), actionUsed: true, log: [`送果盘安抚前厅，冷场值下降。`, ...run.log] } };
   }
   if (run.decisionPoints <= 0) return state;
   if (action === 'focus') {
@@ -483,7 +518,7 @@ export function settleEvent(state: GameState): GameState {
   const run = state.eventRun;
   if (!run?.finished) return state;
   const order = getOrder(state, run.orderId);
-  if (order.status === 'completed') return state;
+  if (order.status === 'completed' || order.status === 'lost') return state;
   const stats = menuStats(order);
   const quoteMid = (order.budgetMin + order.budgetMax) / 2;
   const quoteFace = clamp(88 - ((order.quote - quoteMid) / quoteMid) * 25, 55, 98);
@@ -565,6 +600,7 @@ export function normalizeGame(saved: GameState): GameState {
     upgrades: { ...base.upgrades, ...saved.upgrades },
     orders,
     eventRun,
+    menuPresets: Array.isArray(saved.menuPresets) ? saved.menuPresets : [],
     log: saved.log ?? base.log,
   };
 }

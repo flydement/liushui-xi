@@ -92,6 +92,12 @@ export interface EventChoice {
   effect: 'bigTent' | 'moveHall' | 'absorbCost' | 'changeMenu' | 'extraHands' | 'familyHelp' | 'addTables' | 'rushDish' | 'calmGuests' | 'apologize' | 'deny' | 'acceptDeal' | 'declineDeal' | 'getPermit' | 'payFine' | 'greenEvent' | 'paperwork' | 'pose' | 'focus' | 'research' | 'askMaster';
 }
 
+export interface MenuPreset {
+  id: string;
+  name: string;
+  dishIds: string[];
+}
+
 export interface GameState {
   version: 1;
   seed: number;
@@ -102,6 +108,7 @@ export interface GameState {
   marketFactor: number;
   orders: Order[];
   activeOrderId: string | null;
+  menuPresets: MenuPreset[];
   upgrades: Upgrades;
   eventRun: EventRun | null;
   completed: number;

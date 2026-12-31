@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   advanceDay, advanceEventStage, buySupplies, buyUpgrade, canSign, coreStaff, eventAction,
-  eventStaff, finalEnding, markReady, menuStats, negotiate, newGame, normalizeGame,
-  prepareOrder, rentalQuote, resolveEvent, selectOrder, settleEvent, signOrder,
-  startEvent, waitUntil, estimatedPurchase,
+  eventStaff, estimatedPurchase, finalEnding, markReady, menuStats, negotiate, newGame,
+  normalizeGame, prepareOrder, removeMenuPreset, rentalQuote, resolveEvent,
+  saveMenuPreset, selectOrder, settleEvent, signOrder, startEvent, waitUntil,
+  applyMenuPreset,
 } from './game';
 import type { GameState, Order } from './types';
 
@@ -150,6 +151,57 @@ describe('流水席 MVP rules', () => {
     const regular = estimatedPurchase(state, hotOrder);
     state = buyUpgrade(state, 'fridge');
     expect(estimatedPurchase(state, hotOrder)).toBeLessThan(regular);
+  });
+
+  it('does not punish unsigned leads that expire', () => {
+    let state = newGame();
+    state = { ...state, day: 5, reputation: 100 };
+    state = advanceDay(state);
+    expect(state.day).toBe(6);
+    expect(state.reputation).toBe(100);
+    expect(state.orders.find((order) => order.date === 4)!.status).toBe('lost');
+    expect(state.log[0]).toContain('未签约');
+  });
+
+  it('refunds and records a signed order missed at day end', () => {
+    let state = newGame();
+    const order = firstOrder(state);
+    state.orders = state.orders.map((item) => item.id === order.id ? { ...item, status: 'signed', deposit: 1000 } : item);
+    state = { ...state, day: 5, cash: 10000, reputation: 100 };
+    state = advanceDay(state);
+    expect(firstOrder(state).status).toBe('lost');
+    expect(state.cash).toBe(9000);
+    expect(state.reputation).toBe(95);
+  });
+
+  it('clears an unfinished event when its order is missed', () => {
+    let state = newGame();
+    const order = firstOrder(state);
+    state.orders = state.orders.map((item) => item.id === order.id ? { ...item, status: 'ready' } : item);
+    state = {
+      ...state,
+      day: 5,
+      eventRun: {
+        orderId: order.id, stage: 2, quality: 80, cold: 0, decisionPoints: 3,
+        actionUsed: false, boost: 0, served: 2, incidentCount: 0,
+        pendingEvent: null, usedEvents: [], log: [], finished: false,
+      },
+    };
+    state = advanceDay(state);
+    expect(state.eventRun).toBeNull();
+  });
+
+  it('saves, applies, and deletes reusable menu presets', () => {
+    let state = newGame();
+    const order = firstOrder(state);
+    state = saveMenuPreset(state, '寿宴稳当席', order.menu);
+    expect(state.menuPresets).toHaveLength(1);
+    const presetId = state.menuPresets[0].id;
+    state.orders = state.orders.map((item) => item.id === order.id ? { ...item, menu: [] } : item);
+    state = applyMenuPreset(state, order.id, presetId);
+    expect(firstOrder(state).menu.length).toBeGreaterThanOrEqual(8);
+    state = removeMenuPreset(state, presetId);
+    expect(state.menuPresets).toHaveLength(0);
   });
 
   it('settles monthly wages on day 30', () => {

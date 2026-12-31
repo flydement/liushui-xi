@@ -3,7 +3,7 @@ import {
   ArrowRight, CalendarDays, Check, CheckCircle2, ChefHat,
   CircleDollarSign, ClipboardList, CookingPot, Flame, HelpCircle,
   Home, Minus, Package, Plus, RotateCcw, Save, Star, Sun, Users, Utensils,
-  Warehouse, X, Award, Bike, BadgeCheck, CloudSun, Sparkles,
+  Warehouse, X, Award, Bike, BadgeCheck, CloudSun, Sparkles, Download, Upload,
 } from 'lucide-react';
 import { DISHES, EVENT_TYPES, STAGE_NAMES, STAGE_TIMES } from './data';
 import {
@@ -11,9 +11,9 @@ import {
   buyUpgrade, canSign, clamp, coreStaff, dishById, estimatedPurchase, eventAction,
   eventStaff, finalEnding, getOrder, isMarketDay, markReady, menuStats,
   money, negotiate, newGame, normalizeGame, prepareOrder, recommendStaff,
-  rentalQuote, reputationLevel, resolveEvent, selectOrder, setBuffer, setQuote,
-  setTempStaff, settleEvent, signOrder, staffDayRate, startEvent, toggleDish,
-  travelFee, waitUntil,
+  removeMenuPreset, rentalQuote, reputationLevel, resolveEvent, saveMenuPreset,
+  selectOrder, setBuffer, setQuote, setTempStaff, settleEvent, signOrder,
+  staffDayRate, startEvent, toggleDish, travelFee, waitUntil, applyMenuPreset,
 } from './game';
 import type { EventChoice, GameState, Order, OrderStatus } from './types';
 
@@ -79,6 +79,34 @@ function App() {
     });
   };
 
+  const exportSave = () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `liushui-xi-day${state.day}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const importSave = (file?: File) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result)) as GameState;
+        if (parsed.version !== 1 || !Array.isArray(parsed.orders) || !parsed.upgrades) throw new Error('invalid save');
+        setState(normalizeGame(parsed));
+        setView('office');
+        setHelp(false);
+        window.alert('存档已导入。');
+      } catch {
+        window.alert('这个存档无法读取。');
+      }
+    };
+    reader.readAsText(file);
+  };
+
   const openOrder = (id: string) => {
     update((previous) => selectOrder(previous, id));
     setView('order');
@@ -88,22 +116,21 @@ function App() {
   const nextOrder = state.completed === 0 && tutorialOrder && !['completed', 'lost'].includes(tutorialOrder.status)
     ? tutorialOrder
     : state.orders.find((item) => !['completed', 'lost'].includes(item.status) && item.date >= state.day);
-  const running = state.eventRun && order?.id === state.eventRun.orderId && order.status !== 'completed';
+  const running = state.eventRun && order?.id === state.eventRun.orderId && !['completed', 'lost'].includes(order.status);
 
   const requestAdvance = () => {
-    if (state.day < 30) {
-      const warnings: string[] = [];
-      const eventOrder = state.eventRun ? getOrder(state, state.eventRun.orderId) : null;
-      if (state.eventRun && !state.eventRun.finished && eventOrder && !['completed', 'lost'].includes(eventOrder.status)) {
-        warnings.push(`${eventOrder.host}的${eventOrder.eventType}还在现场，过夜会错过收尾。`);
-      }
-      state.orders.filter((item) => item.date === state.day && ['signed', 'purchased', 'ready'].includes(item.status)).forEach((item) => {
-        warnings.push(`${item.host}的${item.eventType}今天就是正日，当前状态：${STATUS[item.status]}。`);
-      });
-      if (warnings.length) {
-        setDayWarning(warnings);
-        return;
-      }
+    const warnings: string[] = [];
+    const eventOrder = state.eventRun ? getOrder(state, state.eventRun.orderId) : null;
+    if (state.eventRun && !state.eventRun.finished && eventOrder && !['completed', 'lost'].includes(eventOrder.status)) {
+      warnings.push(`${eventOrder.host}的${eventOrder.eventType}还在现场，过夜会错过收尾。`);
+    }
+    state.orders.filter((item) => item.date === state.day && ['signed', 'purchased', 'ready'].includes(item.status)).forEach((item) => {
+      warnings.push(`${item.host}的${item.eventType}今天就是正日，当前状态：${STATUS[item.status]}。`);
+    });
+    if (state.day >= 30) warnings.push('今天是月底，继续会结清固定工资并结束这一季。');
+    if (warnings.length) {
+      setDayWarning(warnings);
+      return;
     }
     update(advanceDay);
   };
@@ -158,9 +185,9 @@ function App() {
         </main>
       </div>
 
-      {help && <HelpDialog onClose={() => setHelp(false)} />}
+      {help && <HelpDialog onClose={() => setHelp(false)} onExport={exportSave} onImport={importSave} />}
       {newGameOpen && <NewGameDialog onCancel={() => setNewGameOpen(false)} onConfirm={() => { setState(newGame()); setView('office'); setNewGameOpen(false); }} />}
-      {dayWarning && <DayWarningDialog warnings={dayWarning} onCancel={() => setDayWarning(null)} onConfirm={() => { setDayWarning(null); update(advanceDay); }} />}
+      {dayWarning && <DayWarningDialog warnings={dayWarning} monthEnd={state.day >= 30} onCancel={() => setDayWarning(null)} onConfirm={() => { setDayWarning(null); update(advanceDay); }} />}
       {state.eventRun?.pendingEvent && order && <EventDialog event={state.eventRun.pendingEvent} onChoose={(choice) => update((previous) => resolveEvent(previous, choice))} />}
     </div>
   );
@@ -313,7 +340,7 @@ function OrderWorkspace({ state, order, update, setView }: { state: GameState; o
       </div>
       <div className="stepper">{ORDER_STEPS.map((label, index) => <div className={`step ${index === step ? 'active' : ''} ${index < step ? 'done' : ''}`} key={label}><i>{index < step ? <Check size={14} /> : index + 1}</i><span>{label}</span>{index < 5 && <em />}</div>)}</div>
       {step === 0 && <Negotiation state={state} order={order} update={update} />}
-      {step === 1 && <MenuBuilder order={order} update={update} />}
+      {step === 1 && <MenuBuilder state={state} order={order} update={update} />}
       {step === 2 && <Procurement state={state} order={order} update={update} />}
       {step === 3 && <Preparation state={state} order={order} update={update} />}
       {step === 4 && <Ready state={state} order={order} update={update} />}
@@ -351,7 +378,8 @@ function Negotiation({ state, order, update }: { state: GameState; order: Order;
   );
 }
 
-function MenuBuilder({ order, update }: { order: Order; update: (fn: (previous: GameState) => GameState, spendsSlot?: boolean) => void }) {
+function MenuBuilder({ state, order, update }: { state: GameState; order: Order; update: (fn: (previous: GameState) => GameState, spendsSlot?: boolean) => void }) {
+  const [presetName, setPresetName] = useState('');
   const stats = menuStats(order);
   const categories = ['冷盘', '热炒', '大菜', '汤', '主食', '甜点'] as const;
   return (
@@ -364,6 +392,8 @@ function MenuBuilder({ order, update }: { order: Order; update: (fn: (previous: 
           <div><small>大菜面子</small><b>{stats.face.toFixed(1)}</b><span>{'★'.repeat(Math.round(stats.face))}</span></div>
         </div>
         <div className="selected-dishes">{order.menu.map((id) => <button key={id} onClick={() => update((previous) => toggleDish(previous, order.id, id))} title="撤下这道菜"><span>{dishById(id).name}</span><small>{money(dishById(id).cost)}</small><X size={13} /></button>)}</div>
+        <div className="preset-save"><label htmlFor="preset-name">存成常用套餐</label><div><input id="preset-name" value={presetName} maxLength={18} placeholder="如：婚宴 ¥688" onChange={(event) => setPresetName(event.target.value)} /><button disabled={!presetName.trim() || !order.menu.length} onClick={() => { update((previous) => saveMenuPreset(previous, presetName, order.menu)); setPresetName(''); }}>保存</button></div></div>
+        {state.menuPresets.length > 0 && <div className="preset-list">{state.menuPresets.map((preset) => <div className="preset-item" key={preset.id}><button className="preset-apply" onClick={() => update((previous) => applyMenuPreset(previous, order.id, preset.id))}><span>{preset.name}</span><small>{preset.dishIds.length} 道菜 · 点击套用</small></button><button className="preset-delete" aria-label={`删除${preset.name}`} onClick={() => update((previous) => removeMenuPreset(previous, preset.id))}><X size={13} /></button></div>)}</div>}
         <div className="validation">
           {stats.missing.map((item) => <p className="warning" key={item}><X size={14} />{item}</p>)}
           {stats.allergenHits.map((item) => <p className="warning" key={item}><X size={14} />{item} 与东家忌口冲突</p>)}
@@ -561,12 +591,12 @@ function EventDialog({ event, onChoose }: { event: NonNullable<GameState['eventR
   return <div className="modal-backdrop"><section className="event-dialog" role="dialog" aria-modal="true" aria-labelledby="event-title"><span className="event-alert">现场突发</span><h2 id="event-title">{event.title}</h2><p>{event.description}</p><div className="event-choices">{event.choices.map((choice) => <button key={choice.label} onClick={() => onChoose(choice)}><span><b>{choice.label}</b><small>{choice.detail}</small></span><ArrowRight size={17} /></button>)}</div><small className="fine-print">处理突发会计入现场记录，并影响结算。</small></section></div>;
 }
 
-function HelpDialog({ onClose }: { onClose: () => void }) {
-  return <div className="modal-backdrop" onClick={onClose}><section className="help-dialog" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={onClose} aria-label="关闭"><X /></button><span className="eyebrow">怎么玩</span><h2>把一单流水席办圆满</h2><div className="help-steps"><div><b>1</b><span><strong>听信儿、谈单</strong><small>看好日期、桌数、餐标、场地和忌口，签约先收 30% 订金。</small></span></div><div><b>2</b><span><strong>配菜单、备料</strong><small>8—12 道菜，冷盘、大菜、汤、主食和素菜都要齐。成本率红线 55%。</small></span></div><div><b>3</b><span><strong>约帮工、起卤锅</strong><small>提前备料和足够帮工，能缩短正日每一轮的空档。</small></span></div><div><b>4</b><span><strong>正日盯七轮上菜</strong><small>推进阶段，用决策点处理慢菜和突发。冷场值越高，东家评分越低。</small></span></div><div><b>5</b><span><strong>收尾结算</strong><small>固定工资月底扣。30 天后按口碑、单量和利润评定结局。</small></span></div></div><p className="disclaimer">游戏中的食安与卫生内容仅是经营机制，不构成现实餐饮操作建议。白事场景请保持尊重。</p><button className="primary-button wide" onClick={onClose}>知道了，开火</button></section></div>;
+function HelpDialog({ onClose, onExport, onImport }: { onClose: () => void; onExport: () => void; onImport: (file?: File) => void }) {
+  return <div className="modal-backdrop" onClick={onClose}><section className="help-dialog" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={onClose} aria-label="关闭"><X /></button><span className="eyebrow">怎么玩</span><h2>把一单流水席办圆满</h2><div className="help-steps"><div><b>1</b><span><strong>听信儿、谈单</strong><small>看好日期、桌数、餐标、场地和忌口，签约先收 30% 订金。</small></span></div><div><b>2</b><span><strong>配菜单、备料</strong><small>8—12 道菜，冷盘、大菜、汤、主食和素菜都要齐。成本率红线 55%。</small></span></div><div><b>3</b><span><strong>约帮工、起卤锅</strong><small>提前备料和足够帮工，能缩短正日每一轮的空档。</small></span></div><div><b>4</b><span><strong>正日盯七轮上菜</strong><small>推进阶段，用决策点处理慢菜和突发。冷场值越高，东家评分越低。</small></span></div><div><b>5</b><span><strong>收尾结算</strong><small>固定工资月底扣。30 天后按口碑、单量和利润评定结局。</small></span></div></div><p className="disclaimer">游戏中的食安与卫生内容仅是经营机制，不构成现实餐饮操作建议。白事场景请保持尊重。</p><div className="save-tools"><button className="ghost-button" onClick={onExport}><Download size={16} />导出存档</button><label className="ghost-button file-button"><Upload size={16} />导入存档<input type="file" accept="application/json,.json" onChange={(event) => { onImport(event.target.files?.[0]); event.target.value = ''; }} /></label></div><button className="primary-button wide" onClick={onClose}>知道了，开火</button></section></div>;
 }
 
-function DayWarningDialog({ warnings, onCancel, onConfirm }: { warnings: string[]; onCancel: () => void; onConfirm: () => void }) {
-  return <div className="modal-backdrop"><section className="confirm-dialog day-warning" role="alertdialog" aria-modal="true"><h2>今天还有席没办完</h2><div className="warning-list">{warnings.map((warning) => <p key={warning}>{warning}</p>)}</div><p>现在过夜会按错过处理，已收订金可能要退。</p><div><button className="ghost-button" onClick={onCancel}>再忙一会儿</button><button className="danger-button" onClick={onConfirm}>仍要过夜</button></div></section></div>;
+function DayWarningDialog({ warnings, monthEnd, onCancel, onConfirm }: { warnings: string[]; monthEnd: boolean; onCancel: () => void; onConfirm: () => void }) {
+  return <div className="modal-backdrop"><section className="confirm-dialog day-warning" role="alertdialog" aria-modal="true"><h2>{monthEnd ? '要结束这一季吗？' : '今天还有席没办完'}</h2><div className="warning-list">{warnings.map((warning) => <p key={warning}>{warning}</p>)}</div><p>{monthEnd ? '结束后会按口碑、单量和利润评定结局。' : '现在过夜会按错过处理，已收订金可能要退。'}</p><div><button className="ghost-button" onClick={onCancel}>再忙一会儿</button><button className="danger-button" onClick={onConfirm}>{monthEnd ? '结账收工' : '仍要过夜'}</button></div></section></div>;
 }
 
 function NewGameDialog({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
