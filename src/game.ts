@@ -80,6 +80,7 @@ function makeOrder(
     prepDone: false,
     purchaseCost: 0,
     staffCost: 0,
+    rentalCost: 0,
     extraTables: 0,
   };
 }
@@ -100,6 +101,23 @@ export function createOrders() {
     { day: 29, eventType: '寿宴', tables: 16, host: '老支书', village: '杏花村', distance: 2, venue: '院子', weather: '晴', requirements: ['牙口不好'], mustHave: '寿桃包', faceNeed: 3 },
   ];
   return configs.map((config, index) => makeOrder(1307 + index * 97, config));
+}
+
+export function createCountyOrder(day: number, seed: number): Order {
+  const order = makeOrder(seed, {
+    day,
+    eventType: '乔迁/开业',
+    tables: 15,
+    host: '县机关事务局',
+    village: '县城',
+    distance: 18,
+    venue: '县城酒店',
+    weather: '晴',
+    requirements: ['需备案'],
+    mustHave: '清蒸鲈鱼',
+    faceNeed: 2,
+  });
+  return { ...order, id: `county-${day}` };
 }
 
 export function newGame(): GameState {
@@ -130,6 +148,19 @@ export const getOrder = (state: GameState, id: string) => state.orders.find((ord
 export const recommendStaff = (tables: number) => Math.max(4, Math.ceil(tables / 2) + 1);
 export const travelFee = (distance: number) => (distance >= 10 ? Math.min(500, 200 + (distance - 10) * 30) : 0);
 export const staffDayRate = (day: number) => (isWeekend(day) ? 168 : 140);
+export const coreStaff = (state: GameState) => 4 + (state.upgrades.apprentice ? 1 : 0);
+export const eventStaff = (state: GameState, order: Order) => coreStaff(state) + order.tempStaff;
+
+export function rentalQuote(state: GameState, order: Order) {
+  const tables = order.tables + order.extraTables;
+  const tableCount = Math.max(0, tables - state.upgrades.tables);
+  const bowlCount = Math.max(0, tables * 12 - state.upgrades.bowls);
+  const needsRainTent = order.weather !== '晴' && order.venue !== '祠堂' && !state.upgrades.canopy;
+  const tableCost = tableCount * 15;
+  const bowlCost = bowlCount;
+  const tentCost = needsRainTent ? 300 : 0;
+  return { tableCount, bowlCount, needsRainTent, tableCost, bowlCost, tentCost, total: tableCost + bowlCost + tentCost };
+}
 
 export function menuStats(order: Order): MenuStats {
   const dishes = order.menu.map(dishById).filter(Boolean);
@@ -182,6 +213,8 @@ export function selectOrder(state: GameState, id: string): GameState {
 }
 
 export function setQuote(state: GameState, id: string, quote: number): GameState {
+  const order = getOrder(state, id);
+  if (!['lead', 'negotiated'].includes(order.status)) return state;
   return updateOrder(state, id, { quote });
 }
 
@@ -220,7 +253,7 @@ export function signOrder(state: GameState, id: string): GameState {
 
 export function estimatedPurchase(state: GameState, order: Order) {
   const stats = menuStats(order);
-  const weatherFactor = order.weather === '暴雨' || order.weather === '高温' ? 1.08 : 1;
+  const weatherFactor = order.weather === '暴雨' || (order.weather === '高温' && !state.upgrades.fridge) ? 1.08 : 1;
   return Math.round(stats.cost * order.tables * (1 + order.buffer) * state.marketFactor * weatherFactor);
 }
 
@@ -292,17 +325,23 @@ export function waitUntil(state: GameState, date: number): GameState {
 export function startEvent(state: GameState, id: string): GameState {
   const order = getOrder(state, id);
   if (!['ready', 'purchased'].includes(order.status) || state.day !== order.date) return state;
+  const runningOrder = state.eventRun ? getOrder(state, state.eventRun.orderId) : null;
+  if (state.eventRun && runningOrder && !['completed', 'lost'].includes(runningOrder.status)) return state;
   const staffCost = order.tempStaff * staffDayRate(state.day);
-  if (state.cash < staffCost) return state;
+  const rental = rentalQuote(state, order);
+  if (state.cash < staffCost + rental.total) return state;
   const recommended = recommendStaff(order.tables);
+  const vehicleBonus = state.upgrades.vehicle === '厢式货车' ? 2 : state.upgrades.vehicle === '面包车' ? 1 : 0;
+  const fridgeBonus = state.upgrades.fridge && order.weather === '高温' ? 2 : 0;
+  const apprenticeBonus = state.upgrades.apprentice ? 2 : 0;
   const weatherPenalty = ['暴雨', '大风'].includes(order.weather) && !state.upgrades.canopy ? 8 : order.weather === '小雨' ? 3 : 0;
-  const quality = clamp(74 + (order.prepDone ? 10 : 0) + Math.min(6, order.tempStaff) - weatherPenalty + state.upgrades.stoves, 48, 96);
+  const quality = clamp(74 + (order.prepDone ? 10 : 0) + Math.min(6, order.tempStaff) - weatherPenalty + state.upgrades.stoves + vehicleBonus + fridgeBonus + apprenticeBonus, 48, 98);
   const run = {
     orderId: id,
     stage: 0,
     quality,
     cold: 0,
-    decisionPoints: 3 + (order.prepDone ? 1 : 0),
+    decisionPoints: 3 + (order.prepDone ? 1 : 0) + (state.upgrades.apprentice ? 1 : 0),
     actionUsed: false,
     boost: 0,
     served: 0,
@@ -312,9 +351,10 @@ export function startEvent(state: GameState, id: string): GameState {
     log: [`${STAGE_TIMESafe(0)} 搭棚、摆桌、生火。今天按 ${order.tables} 桌备席。`],
     finished: false,
   };
-  let next = updateOrder(state, id, { staffCost });
-  next = { ...next, cash: next.cash - staffCost, eventRun: run };
-  return appendLog(next, `${order.host}的${order.eventType}开席，${4 + order.tempStaff} 人上阵（建议 ${recommended} 人）。`);
+  let next = updateOrder(state, id, { staffCost, rentalCost: rental.total });
+  next = { ...next, cash: next.cash - staffCost - rental.total, eventRun: run };
+  const rentalNote = rental.total ? `，租用设备 ${money(rental.total)}` : '';
+  return appendLog(next, `${order.host}的${order.eventType}开席，${eventStaff(state, order)} 人上阵（建议 ${recommended} 人）${rentalNote}。`);
 }
 
 function STAGE_TIMESafe(index: number) {
@@ -353,7 +393,7 @@ export function advanceEventStage(state: GameState): GameState {
   if (!run || run.finished || run.pendingEvent) return state;
   const order = getOrder(state, run.orderId);
   const tables = order.tables + order.extraTables;
-  const staff = 4 + order.tempStaff;
+  const staff = eventStaff(state, order);
   const recommended = recommendStaff(tables);
   const load = [0.55, 0.85, 0.55, 0.7, 1, 0.55, 0.35][run.stage];
   const pressure = (tables * load) / (staff * 1.4 + state.upgrades.stoves * 2.5 + state.upgrades.steamers * 0.45) * 10;
@@ -485,7 +525,48 @@ export function buyUpgrade(state: GameState, item: 'stoves' | 'steamers' | 'tabl
   };
   const option = options[item];
   if (!option.available || state.cash < option.cost) return state;
-  return { ...state, cash: state.cash - option.cost, upgrades: { ...u, ...option.apply() }, log: [`班底添置完成：${item}。`, ...state.log] };
+  const next: GameState = { ...state, cash: state.cash - option.cost, upgrades: { ...u, ...option.apply() }, log: [`班底添置完成：${item}。`, ...state.log] };
+  if (item === 'permit' && state.day <= 26) {
+    const day = Math.min(28, state.day + 3);
+    const countyOrder = createCountyOrder(day, state.seed + day);
+    next.orders = [...next.orders, countyOrder];
+    next.log = [`备案通过，${day} 日县城来了一张 15 桌单位订单。`, ...next.log];
+  }
+  return next;
+}
+
+export function normalizeGame(saved: GameState): GameState {
+  const base = newGame();
+  const orders = Array.isArray(saved.orders) && saved.orders.length
+    ? saved.orders.map((order) => ({
+        ...order,
+        requirements: order.requirements ?? [],
+        menu: order.menu ?? [],
+        deposit: order.deposit ?? 0,
+        buffer: order.buffer ?? 0.07,
+        tempStaff: order.tempStaff ?? 0,
+        prepDone: order.prepDone ?? false,
+        purchaseCost: order.purchaseCost ?? 0,
+        staffCost: order.staffCost ?? 0,
+        rentalCost: order.rentalCost ?? 0,
+        extraTables: order.extraTables ?? 0,
+      }))
+    : base.orders;
+  const eventRun = saved.eventRun ? {
+    ...saved.eventRun,
+    boost: saved.eventRun.boost ?? 0,
+    usedEvents: saved.eventRun.usedEvents ?? [],
+    pendingEvent: saved.eventRun.pendingEvent ?? null,
+    log: saved.eventRun.log ?? [],
+  } : null;
+  return {
+    ...base,
+    ...saved,
+    upgrades: { ...base.upgrades, ...saved.upgrades },
+    orders,
+    eventRun,
+    log: saved.log ?? base.log,
+  };
 }
 
 export function finalEnding(state: GameState) {

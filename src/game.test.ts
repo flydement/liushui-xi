@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  advanceDay, advanceEventStage, buySupplies, buyUpgrade, canSign, eventAction,
-  finalEnding, markReady, menuStats, negotiate, newGame, prepareOrder, resolveEvent,
-  selectOrder, setQuote, settleEvent, signOrder, startEvent, waitUntil,
+  advanceDay, advanceEventStage, buySupplies, buyUpgrade, canSign, coreStaff, eventAction,
+  eventStaff, finalEnding, markReady, menuStats, negotiate, newGame, normalizeGame,
+  prepareOrder, rentalQuote, resolveEvent, selectOrder, settleEvent, signOrder,
+  startEvent, waitUntil, estimatedPurchase,
 } from './game';
-import type { GameState } from './types';
+import type { GameState, Order } from './types';
 
 function firstOrder(state: GameState) {
   return state.orders.find((order) => order.date === 5)!;
@@ -82,6 +83,73 @@ describe('流水席 MVP rules', () => {
       expect(order.menu.map((id) => id.length)).toBeTruthy();
       expect(canSign(order), `${order.id} cost rate ${stats.costRate}`).toBe(true);
     }
+  });
+
+  it('charges rental for missing tables and bowls, then upgrades reduce it', () => {
+    let state = newGame();
+    const wedding = state.orders.find((order) => order.tables === 18)!;
+    const rental = rentalQuote(state, wedding);
+    expect(rental.tableCount).toBe(8);
+    expect(rental.bowlCount).toBe(96);
+    expect(rental.total).toBe(216);
+    state = buyUpgrade(state, 'tables');
+    state = buyUpgrade(state, 'bowls');
+    expect(rentalQuote(state, wedding).total).toBe(0);
+  });
+
+  it('makes the apprentice and fridge change actual event numbers', () => {
+    let state = playUntilEvent(newGame());
+    const baseQuality = state.eventRun!.quality;
+    const baseDp = state.eventRun!.decisionPoints;
+    let upgraded = newGame();
+    upgraded = buyUpgrade(upgraded, 'apprentice');
+    upgraded = buyUpgrade(upgraded, 'fridge');
+    expect(coreStaff(upgraded)).toBe(5);
+    const order = firstOrder(upgraded);
+    upgraded.orders = upgraded.orders.map((item) => item.id === order.id ? { ...item, status: 'ready', prepDone: true, date: 5 } : item);
+    upgraded.day = 5;
+    upgraded = startEvent(upgraded, order.id);
+    expect(eventStaff(upgraded, firstOrder(upgraded))).toBe(5 + firstOrder(upgraded).tempStaff);
+    expect(upgraded.eventRun!.quality).toBeGreaterThanOrEqual(baseQuality);
+    expect(upgraded.eventRun!.decisionPoints).toBe(baseDp + 1);
+  });
+
+  it('does not start a second banquet over an unfinished one', () => {
+    let state = playUntilEvent(newGame());
+    const other = state.orders.find((order) => order.date === 4)!;
+    state.orders = state.orders.map((order) => order.id === other.id ? { ...order, date: 5, status: 'ready', prepDone: true } : order);
+    const cash = state.cash;
+    const next = startEvent(state, other.id);
+    expect(next).toBe(state);
+    expect(next.cash).toBe(cash);
+  });
+
+  it('normalizes old saves with new cost fields', () => {
+    const old = newGame();
+    old.orders = old.orders.map((order) => {
+      const legacy: Partial<Order> = { ...order };
+      delete legacy.rentalCost;
+      return legacy as Order;
+    });
+    const migrated = normalizeGame(old as GameState);
+    expect(migrated.orders.every((order) => order.rentalCost === 0)).toBe(true);
+  });
+
+  it('adds a county order after food-service registration', () => {
+    let state = newGame();
+    const count = state.orders.length;
+    state = buyUpgrade(state, 'permit');
+    expect(state.upgrades.permit).toBe(true);
+    expect(state.orders.length).toBe(count + 1);
+    expect(state.orders.some((order) => order.village === '县城' && order.venue === '县城酒店')).toBe(true);
+  });
+
+  it('removes the hot-weather purchase premium with a fridge', () => {
+    let state = newGame();
+    const hotOrder = state.orders.find((order) => order.weather === '高温')!;
+    const regular = estimatedPurchase(state, hotOrder);
+    state = buyUpgrade(state, 'fridge');
+    expect(estimatedPurchase(state, hotOrder)).toBeLessThan(regular);
   });
 
   it('settles monthly wages on day 30', () => {

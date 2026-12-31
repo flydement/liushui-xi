@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  ArrowRight, BookOpen, CalendarDays, Check, CheckCircle2, ChefHat, ChevronDown,
-  CircleDollarSign, ClipboardList, CloudRain, Coins, CookingPot, Flame, HelpCircle,
+  ArrowRight, CalendarDays, Check, CheckCircle2, ChefHat,
+  CircleDollarSign, ClipboardList, CookingPot, Flame, HelpCircle,
   Home, Minus, Package, Plus, RotateCcw, Save, Star, Sun, Users, Utensils,
   Warehouse, X, Award, Bike, BadgeCheck, CloudSun, Sparkles,
 } from 'lucide-react';
 import { DISHES, EVENT_TYPES, STAGE_NAMES, STAGE_TIMES } from './data';
 import {
   SAVE_KEY, SLOTS, WEEKDAYS, activeOrder, advanceDay, advanceEventStage, buySupplies,
-  buyUpgrade, canSign, clamp, dishById, estimatedPurchase, eventAction, finalEnding,
-  getOrder, isMarketDay, isWeekend, markReady, menuStats, money, negotiate, newGame,
-  prepareOrder, recommendStaff, reputationLevel, resolveEvent, selectOrder,
-  setBuffer, setQuote, setTempStaff, settleEvent, signOrder, staffDayRate, startEvent,
-  toggleDish, travelFee, waitUntil,
+  buyUpgrade, canSign, clamp, coreStaff, dishById, estimatedPurchase, eventAction,
+  eventStaff, finalEnding, getOrder, isMarketDay, markReady, menuStats,
+  money, negotiate, newGame, normalizeGame, prepareOrder, recommendStaff,
+  rentalQuote, reputationLevel, resolveEvent, selectOrder, setBuffer, setQuote,
+  setTempStaff, settleEvent, signOrder, staffDayRate, startEvent, toggleDish,
+  travelFee, waitUntil,
 } from './game';
 import type { EventChoice, GameState, Order, OrderStatus } from './types';
 
@@ -29,7 +30,7 @@ function loadGame(): GameState {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return newGame();
     const parsed = JSON.parse(raw) as GameState;
-    if (parsed.version === 1 && Array.isArray(parsed.orders) && parsed.upgrades) return parsed;
+    if (parsed.version === 1 && Array.isArray(parsed.orders) && parsed.upgrades) return normalizeGame(parsed);
   } catch {
     // A broken save should never block the kitchen.
   }
@@ -59,6 +60,7 @@ function App() {
   const [help, setHelp] = useState(false);
   const [newGameOpen, setNewGameOpen] = useState(false);
   const [savedAt, setSavedAt] = useState('已自动存档');
+  const [dayWarning, setDayWarning] = useState<string[] | null>(null);
   const order = activeOrder(state);
   const level = reputationLevel(state.reputation);
 
@@ -87,6 +89,24 @@ function App() {
     ? tutorialOrder
     : state.orders.find((item) => !['completed', 'lost'].includes(item.status) && item.date >= state.day);
   const running = state.eventRun && order?.id === state.eventRun.orderId && order.status !== 'completed';
+
+  const requestAdvance = () => {
+    if (state.day < 30) {
+      const warnings: string[] = [];
+      const eventOrder = state.eventRun ? getOrder(state, state.eventRun.orderId) : null;
+      if (state.eventRun && !state.eventRun.finished && eventOrder && !['completed', 'lost'].includes(eventOrder.status)) {
+        warnings.push(`${eventOrder.host}的${eventOrder.eventType}还在现场，过夜会错过收尾。`);
+      }
+      state.orders.filter((item) => item.date === state.day && ['signed', 'purchased', 'ready'].includes(item.status)).forEach((item) => {
+        warnings.push(`${item.host}的${item.eventType}今天就是正日，当前状态：${STATUS[item.status]}。`);
+      });
+      if (warnings.length) {
+        setDayWarning(warnings);
+        return;
+      }
+    }
+    update(advanceDay);
+  };
 
   return (
     <div className="app-shell">
@@ -122,7 +142,7 @@ function App() {
           )}
           <div className="side-bottom">
             <div className="season"><Sun size={17} /><span><b>春宴季</b><small>三月还有 {30 - state.day} 天</small></span></div>
-            <button className="next-day" onClick={() => update(advanceDay)} disabled={state.gameOver}>
+            <button className="next-day" onClick={requestAdvance} disabled={state.gameOver}>
               <CalendarDays size={17} />{state.day >= 30 ? '月底结算' : '过一天'}<ArrowRight size={15} />
             </button>
           </div>
@@ -130,7 +150,7 @@ function App() {
 
         <main className="main-content">
           {state.gameOver ? <Ending state={state} onRestart={() => setNewGameOpen(true)} /> :
-            view === 'office' ? <Office state={state} order={order} nextOrder={nextOrder} onOpenOrder={openOrder} onOrders={() => setView('orders')} onAdvance={() => update(advanceDay)} /> :
+            view === 'office' ? <Office state={state} order={order} nextOrder={nextOrder} onOpenOrder={openOrder} onOrders={() => setView('orders')} onAdvance={requestAdvance} /> :
             view === 'orders' ? <Orders state={state} filter={filter} setFilter={setFilter} onOpen={openOrder} /> :
             view === 'team' ? <Team state={state} onBuy={(item) => update((previous) => buyUpgrade(previous, item))} /> :
             running && order ? <EventKitchen state={state} order={order} update={update} /> :
@@ -140,6 +160,7 @@ function App() {
 
       {help && <HelpDialog onClose={() => setHelp(false)} />}
       {newGameOpen && <NewGameDialog onCancel={() => setNewGameOpen(false)} onConfirm={() => { setState(newGame()); setView('office'); setNewGameOpen(false); }} />}
+      {dayWarning && <DayWarningDialog warnings={dayWarning} onCancel={() => setDayWarning(null)} onConfirm={() => { setDayWarning(null); update(advanceDay); }} />}
       {state.eventRun?.pendingEvent && order && <EventDialog event={state.eventRun.pendingEvent} onChoose={(choice) => update((previous) => resolveEvent(previous, choice))} />}
     </div>
   );
@@ -197,7 +218,7 @@ function Office({ state, order, nextOrder, onOpenOrder, onOrders, onAdvance }: {
         <Metric icon={<ClipboardList />} label="本月接单" value={`${state.completed} 单`} note={`累计 ${state.totalTables} 桌`} />
         <Metric icon={<Star />} label="东家好评" value={`${state.goodReviews} 场`} note={state.completed ? `${Math.round(state.goodReviews / state.completed * 100)}% 好评率` : '第一单待开张'} />
         <Metric icon={<Package />} label="本月行情" value={`${Math.round(state.marketFactor * 100)}%`} note={isMarketDay(state.day) ? '今日集市，部分食材 −10%' : '每日价格小幅浮动'} />
-        <Metric icon={<Users />} label="固定班底" value="4 人" note="月底工资 ¥7,600" />
+        <Metric icon={<Users />} label="固定班底" value={`${coreStaff(state)} 人`} note="月底工资 ¥7,600" />
       </section>
 
       <div className="office-grid">
@@ -292,7 +313,7 @@ function OrderWorkspace({ state, order, update, setView }: { state: GameState; o
       </div>
       <div className="stepper">{ORDER_STEPS.map((label, index) => <div className={`step ${index === step ? 'active' : ''} ${index < step ? 'done' : ''}`} key={label}><i>{index < step ? <Check size={14} /> : index + 1}</i><span>{label}</span>{index < 5 && <em />}</div>)}</div>
       {step === 0 && <Negotiation state={state} order={order} update={update} />}
-      {step === 1 && <MenuBuilder state={state} order={order} update={update} />}
+      {step === 1 && <MenuBuilder order={order} update={update} />}
       {step === 2 && <Procurement state={state} order={order} update={update} />}
       {step === 3 && <Preparation state={state} order={order} update={update} />}
       {step === 4 && <Ready state={state} order={order} update={update} />}
@@ -330,7 +351,7 @@ function Negotiation({ state, order, update }: { state: GameState; order: Order;
   );
 }
 
-function MenuBuilder({ state, order, update }: { state: GameState; order: Order; update: (fn: (previous: GameState) => GameState, spendsSlot?: boolean) => void }) {
+function MenuBuilder({ order, update }: { order: Order; update: (fn: (previous: GameState) => GameState, spendsSlot?: boolean) => void }) {
   const stats = menuStats(order);
   const categories = ['冷盘', '热炒', '大菜', '汤', '主食', '甜点'] as const;
   return (
@@ -401,20 +422,21 @@ function Procurement({ state, order, update }: { state: GameState; order: Order;
 
 function Preparation({ state, order, update }: { state: GameState; order: Order; update: (fn: (previous: GameState) => GameState, spendsSlot?: boolean) => void }) {
   const recommended = recommendStaff(order.tables);
-  const totalStaff = 4 + order.tempStaff;
+  const totalStaff = eventStaff(state, order);
   const staffCost = order.tempStaff * staffDayRate(order.date);
+  const rental = rentalQuote(state, order);
   const checks = [
     { ok: order.prepDone, label: '提前备料', detail: '卤味、干货、半成品' },
-    { ok: totalStaff >= 4, label: '人手到场', detail: `${totalStaff} 人 · 建议 ${recommended} 人` },
-    { ok: state.upgrades.tables * 10 >= order.tables * 8, label: '桌凳够用', detail: `${state.upgrades.tables} 套桌凳 · 缺口可向村里借` },
-    { ok: state.upgrades.bowls >= order.tables * 10, label: '碗碟周转', detail: `${state.upgrades.bowls} 件 · 按每桌 10 件估算` },
-    { ok: order.weather === '晴' || state.upgrades.canopy, label: '天气预案', detail: order.weather === '晴' ? '晴天，正常搭棚' : `${order.weather} · ${state.upgrades.canopy ? '自有棚可挡雨' : '需要加强雨布'}` },
+    { ok: totalStaff >= recommended, label: '人手到场', detail: `${totalStaff} 人 · 建议 ${recommended} 人` },
+    { ok: rental.tableCount === 0, label: rental.tableCount ? '需租桌凳' : '桌凳够用', detail: rental.tableCount ? `缺 ${rental.tableCount} 套 · 租金 ${money(rental.tableCost)}` : `${state.upgrades.tables} 套桌凳，足够 ${order.tables} 桌` },
+    { ok: rental.bowlCount === 0, label: rental.bowlCount ? '需租碗碟' : '碗碟周转', detail: rental.bowlCount ? `缺 ${rental.bowlCount} 件 · 租金 ${money(rental.bowlCost)}` : `${state.upgrades.bowls} 件，按每桌 12 件估算` },
+    { ok: !rental.needsRainTent, label: '天气预案', detail: order.weather === '晴' ? '晴天，正常搭棚' : rental.needsRainTent ? `${order.weather} · 需租防雨棚 ${money(rental.tentCost)}` : `${order.weather} · 自有棚可挡雨` },
   ];
   return (
     <div className="workspace-grid prep-grid">
       <section className="panel">
         <PanelTitle title="约帮工、借家当" subtitle="周末帮工日薪上浮 20%，人手直接影响出菜空档" />
-        <div className="staff-picker"><span className="staff-icon"><Users /></span><div><b>临时帮工</b><small>{money(staffDayRate(order.date))}/人 · 固定班底 4 人已就位</small></div><div className="stepper-control"><button aria-label="减少帮工" onClick={() => update((previous) => setTempStaff(previous, order.id, order.tempStaff - 1))}><Minus size={16} /></button><b>{order.tempStaff}</b><button aria-label="增加帮工" onClick={() => update((previous) => setTempStaff(previous, order.id, order.tempStaff + 1))}><Plus size={16} /></button></div></div>
+        <div className="staff-picker"><span className="staff-icon"><Users /></span><div><b>临时帮工</b><small>{money(staffDayRate(order.date))}/人 · 固定班底 {coreStaff(state)} 人已就位</small></div><div className="stepper-control"><button aria-label="减少帮工" onClick={() => update((previous) => setTempStaff(previous, order.id, order.tempStaff - 1))}><Minus size={16} /></button><b>{order.tempStaff}</b><button aria-label="增加帮工" onClick={() => update((previous) => setTempStaff(previous, order.id, order.tempStaff + 1))}><Plus size={16} /></button></div></div>
         <div className={`staff-advice ${totalStaff >= recommended ? 'good' : ''}`}><b>{totalStaff >= recommended ? '人手充足' : '人手偏紧'}</b><span>当前 {totalStaff} 人，建议 {recommended} 人。正日工资 {money(staffCost)}。</span></div>
         <button className={`prep-action ${order.prepDone ? 'done' : ''}`} disabled={order.prepDone} onClick={() => update((previous) => prepareOrder(previous, order.id), true)}>{order.prepDone ? <CheckCircle2 /> : <Flame />}<span><b>{order.prepDone ? '半成品已经备好' : '提前卤煮、发干货'}</b><small>{order.prepDone ? '正日备菜完成度更高' : '消耗一个时段，降低正日压力'}</small></span></button>
       </section>
@@ -430,15 +452,20 @@ function Preparation({ state, order, update }: { state: GameState; order: Order;
 
 function Ready({ state, order, update }: { state: GameState; order: Order; update: (fn: (previous: GameState) => GameState, spendsSlot?: boolean) => void }) {
   const staffCost = order.tempStaff * staffDayRate(order.date);
+  const rental = rentalQuote(state, order);
+  const totalStartCost = staffCost + rental.total;
+  const runningOrder = state.eventRun ? getOrder(state, state.eventRun.orderId) : null;
+  const eventBusy = !!state.eventRun && !!runningOrder && !['completed', 'lost'].includes(runningOrder.status);
   return (
     <section className="panel ready-panel">
       <span className="ready-icon"><CheckCircle2 size={40} /></span>
       <span className="eyebrow">一切就绪</span><h2>就等 3 月 {order.date} 日这一席</h2>
       <p>{order.host} · {order.eventType} · {order.tables} 桌</p>
-      <div className="ready-summary"><div><small>菜单</small><b>{order.menu.length} 道</b></div><div><small>人手</small><b>{4 + order.tempStaff} 人</b></div><div><small>现场成本</small><b>{money(order.purchaseCost + staffCost)}</b></div><div><small>天气</small><b>{order.weather}</b></div></div>
+      <div className="ready-summary"><div><small>菜单</small><b>{order.menu.length} 道</b></div><div><small>人手</small><b>{eventStaff(state, order)} 人</b></div><div><small>现场成本</small><b>{money(order.purchaseCost + totalStartCost)}</b></div><div><small>天气</small><b>{order.weather}</b></div></div>
       {state.day < order.date ? <button className="primary-button" onClick={() => update((previous) => waitUntil(previous, order.date))}>等到正日<ArrowRight size={17} /></button> :
-      state.day === order.date ? <button className="primary-button" disabled={state.cash < staffCost} onClick={() => update((previous) => startEvent(previous, order.id))}>搭棚生火，开席<Flame size={17} /></button> : <p>这场已经错过。</p>}
-      <small className="fine-print">开席时支付临时帮工工资 {money(staffCost)}。七轮上菜后才能收尾结账。</small>
+      state.day === order.date ? <button className="primary-button" disabled={state.cash < totalStartCost || eventBusy} onClick={() => update((previous) => startEvent(previous, order.id))}>搭棚生火，开席<Flame size={17} /></button> : <p>这场已经错过。</p>}
+      {eventBusy && <p className="warning">另一场酒席还没收尾，先回去结账。</p>}
+      <small className="fine-print">开席时支付临时帮工 {money(staffCost)}{rental.total ? `、设备租赁 ${money(rental.total)}` : ''}。七轮上菜后才能收尾结账。</small>
     </section>
   );
 }
@@ -448,7 +475,7 @@ function EventKitchen({ state, order, update }: { state: GameState; order: Order
   const tables = order.tables + order.extraTables;
   return (
     <div className="event-page">
-      <div className="event-heading"><div><span className="live-dot">正日现场 · LIVE</span><h1>{order.host}的{order.eventType}</h1><p>{order.village} · {tables} 桌 · {order.weather}</p></div><div className="event-money"><small>本场已投入</small><b>{money(order.purchaseCost + order.staffCost)}</b></div></div>
+      <div className="event-heading"><div><span className="live-dot">正日现场 · LIVE</span><h1>{order.host}的{order.eventType}</h1><p>{order.village} · {tables} 桌 · {order.weather}</p></div><div className="event-money"><small>本场已投入</small><b>{money(order.purchaseCost + order.staffCost + order.rentalCost)}</b></div></div>
       <div className="stage-track">{STAGE_NAMES.map((name, index) => <div key={name} className={index < run.stage ? 'done' : index === run.stage && !run.finished ? 'active' : ''}><i>{index < run.stage ? <Check size={13} /> : index + 1}</i><span><b>{name}</b><small>{STAGE_TIMES[index]}</small></span></div>)}</div>
       <div className="event-metrics">
         <div><small>出菜品质</small><b>{run.quality}</b><i><em style={{ width: `${run.quality}%` }} /></i></div>
@@ -461,8 +488,8 @@ function EventKitchen({ state, order, update }: { state: GameState; order: Order
           <div className="venue-title"><span>前厅 · {order.venue}</span><small>{run.cold >= 20 ? '有客人开始张望' : '宾客落座，茶水已上'}</small></div>
           <div className="tables-grid">{Array.from({ length: Math.min(tables, 24) }, (_, index) => <div className={`round-table ${index < run.served * Math.ceil(tables / 7) ? 'served' : ''}`} key={index}><span>{index + 1}</span><i /><b>{index + 1}</b></div>)}</div>
           <div className="kitchen-zone">
-            <div className="kitchen-label"><Flame size={15} />后厨 · {4 + order.tempStaff} 人</div>
-            <div className="equipment"><span className={run.stage === 0 ? 'working' : ''}><Flame />大灶 ×{state.upgrades.stoves}</span><span><Package />蒸笼 {state.upgrades.steamers} 层</span><span><Users />传菜 {Math.max(1, Math.floor((4 + order.tempStaff) / 3))} 人</span></div>
+            <div className="kitchen-label"><Flame size={15} />后厨 · {eventStaff(state, order)} 人</div>
+            <div className="equipment"><span className={run.stage === 0 ? 'working' : ''}><Flame />大灶 ×{state.upgrades.stoves}</span><span><Package />蒸笼 {state.upgrades.steamers} 层</span><span><Users />传菜 {Math.max(1, Math.floor(eventStaff(state, order) / 3))} 人</span></div>
           </div>
         </section>
         <aside className="event-controls">
@@ -485,7 +512,7 @@ function EventKitchen({ state, order, update }: { state: GameState; order: Order
 
 function Settlement({ state, order, setView }: { state: GameState; order: Order; setView: (view: View) => void }) {
   const score = order.score ?? 0;
-  const profit = (order.payout ?? 0) + order.deposit - order.purchaseCost - order.staffCost;
+  const profit = (order.payout ?? 0) + order.deposit - order.purchaseCost - order.staffCost - order.rentalCost;
   return (
     <div className="page settlement-page">
       <section className="settlement-hero">
@@ -498,7 +525,7 @@ function Settlement({ state, order, setView }: { state: GameState; order: Order;
         <section className="panel"><PanelTitle title="东家这边的账" subtitle="签约时已收 30% 订金" />
           <dl className="bill-list"><div><dt>整席收入（含加桌）</dt><dd>{money(order.quote * (order.tables + order.extraTables))}</dd></div><div><dt>已收订金</dt><dd>−{money(order.deposit)}</dd></div><div><dt>上门费、红包与扣款</dt><dd>{money((order.payout ?? 0) - order.quote * (order.tables + order.extraTables) + order.deposit - travelFee(order.distance))}</dd></div><div><dt>本次到账（含尾款等）</dt><dd className="income">+{money(order.payout ?? 0)}</dd></div></dl>
           <div className="profit-line"><span>本场毛净（未扣月固定工资）</span><b className={profit >= 0 ? 'income' : 'expense'}>{money(profit)}</b></div>
-          <p className="fine-print">已扣食材 {money(order.purchaseCost)} 与临时帮工 {money(order.staffCost)}。固定班底工资月底统一扣 {money(7600)}。</p>
+          <p className="fine-print">已扣食材 {money(order.purchaseCost)}、临时帮工 {money(order.staffCost)}{order.rentalCost ? `、设备租赁 ${money(order.rentalCost)}` : ''}。固定班底工资月底统一扣 {money(7600)}。</p>
         </section>
         <section className="panel"><PanelTitle title="分丢在哪里" subtitle="下一场就靠这些细节" />
           <div className="result-list"><div className={score >= 70 ? 'good' : 'bad'}><Flame /><span><b>现场出菜</b><small>{score >= 70 ? '节奏和品质都在线' : '冷场或品质影响了评价'}</small></span></div><div className={menuStats(order).score >= 70 ? 'good' : 'bad'}><Utensils /><span><b>菜单搭配</b><small>菜单评分 {menuStats(order).score} · 成本率 {Math.round(menuStats(order).costRate * 100)}%</small></span></div><div className="good"><Users /><span><b>服务与收尾</b><small>{order.extraTables ? `临时加了 ${order.extraTables} 桌` : '按原定桌数完成'} · 场地已清洁</small></span></div></div>
@@ -515,13 +542,13 @@ function Team({ state, onBuy }: { state: GameState; onBuy: (item: UpgradeItem) =
   const items: { id: UpgradeItem; name: string; detail: string; cost: number; done: boolean; icon: React.ReactNode }[] = [
     { id: 'stoves', name: '添第二口大灶', detail: '大灶 1 → 2 口 · 提高热炒与蒸菜产能', cost: 4000, done: u.stoves === 2, icon: <Flame /> },
     { id: 'steamers', name: '蒸笼加到 8 层', detail: '4 → 8 层 · 大菜出菜更稳', cost: 1200, done: u.steamers === 8, icon: <Package /> },
-    { id: 'tables', name: '桌凳加到 30 套', detail: `${u.tables} → ${u.tables + 10} 套 · 减少租赁`, cost: 3000, done: u.tables === 30, icon: <Warehouse /> },
-    { id: 'bowls', name: '碗碟加到 300 件', detail: '120 → 300 件 · 支撑更大席面', cost: 1440, done: u.bowls === 300, icon: <Utensils /> },
-    { id: 'canopy', name: '买一顶自有棚', detail: '减少租棚费，降低漏雨风险', cost: 3500, done: u.canopy, icon: <Home /> },
-    { id: 'fridge', name: '添置冷藏箱', detail: '高温天保鲜，减少食材损耗', cost: 3000, done: u.fridge, icon: <Package /> },
-    { id: 'vehicle', name: u.vehicle === '三轮车' ? '换面包车' : '换厢式货车', detail: `当前：${u.vehicle} · 载货更多，转场更快`, cost: u.vehicle === '三轮车' ? 18000 : 35000, done: u.vehicle === '厢式货车', icon: <Bike /> },
-    { id: 'permit', name: '流动餐饮服务备案', detail: '解锁县城单位订单，降低检查风险', cost: 2000, done: u.permit, icon: <BadgeCheck /> },
-    { id: 'apprentice', name: '收徒小满', detail: '培训成二厨，为以后独开二班打底', cost: 3000, done: u.apprentice, icon: <Award /> },
+    { id: 'tables', name: '桌凳加到 30 套', detail: `${u.tables} → ${u.tables + 10} 套 · 每套省 ¥15 租金`, cost: 3000, done: u.tables === 30, icon: <Warehouse /> },
+    { id: 'bowls', name: '碗碟加到 300 件', detail: '120 → 300 件 · 每件省 ¥1 租金', cost: 1440, done: u.bowls === 300, icon: <Utensils /> },
+    { id: 'canopy', name: '加固防雨棚', detail: '雨天免租棚，恶劣天气不扣品质', cost: 3500, done: u.canopy, icon: <Home /> },
+    { id: 'fridge', name: '添置冷藏箱', detail: '高温采购不涨价，现场品质 +2', cost: 3000, done: u.fridge, icon: <Package /> },
+    { id: 'vehicle', name: u.vehicle === '三轮车' ? '换面包车' : '换厢式货车', detail: `当前：${u.vehicle} · 转场品质 +${u.vehicle === '三轮车' ? 1 : 2}`, cost: u.vehicle === '三轮车' ? 18000 : 35000, done: u.vehicle === '厢式货车', icon: <Bike /> },
+    { id: 'permit', name: '流动餐饮服务备案', detail: '解锁县城单位订单，检查事件不再出现', cost: 2000, done: u.permit, icon: <BadgeCheck /> },
+    { id: 'apprentice', name: '收徒小满', detail: '固定人手 +1，现场决策点 +1', cost: 3000, done: u.apprentice, icon: <Award /> },
   ];
   return <div className="page"><div className="page-heading"><div><span className="eyebrow">厨班 · 家当</span><h1>人手和设备，就是接单的底气</h1><p>旺季帮工难请，大灶和蒸笼也不等人。</p></div></div>
     <section className="crew-strip">{[{ name: '陈师傅', role: '掌勺 · 玩家', note: '现场决策 3 次起' }, { name: '墩子', role: '切配', note: '备菜完成度高' }, { name: '配菜', role: '配菜', note: '可增加决策点' }, { name: '杂工', role: '洗消传菜', note: '收尾麻利' }].map((person, index) => <div className="person-card" key={person.name}><span>{index === 0 ? <ChefHat /> : <Users />}</span><div><b>{person.name}</b><small>{person.role}</small><p>{person.note}</p></div></div>)}</section>
@@ -536,6 +563,10 @@ function EventDialog({ event, onChoose }: { event: NonNullable<GameState['eventR
 
 function HelpDialog({ onClose }: { onClose: () => void }) {
   return <div className="modal-backdrop" onClick={onClose}><section className="help-dialog" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={onClose} aria-label="关闭"><X /></button><span className="eyebrow">怎么玩</span><h2>把一单流水席办圆满</h2><div className="help-steps"><div><b>1</b><span><strong>听信儿、谈单</strong><small>看好日期、桌数、餐标、场地和忌口，签约先收 30% 订金。</small></span></div><div><b>2</b><span><strong>配菜单、备料</strong><small>8—12 道菜，冷盘、大菜、汤、主食和素菜都要齐。成本率红线 55%。</small></span></div><div><b>3</b><span><strong>约帮工、起卤锅</strong><small>提前备料和足够帮工，能缩短正日每一轮的空档。</small></span></div><div><b>4</b><span><strong>正日盯七轮上菜</strong><small>推进阶段，用决策点处理慢菜和突发。冷场值越高，东家评分越低。</small></span></div><div><b>5</b><span><strong>收尾结算</strong><small>固定工资月底扣。30 天后按口碑、单量和利润评定结局。</small></span></div></div><p className="disclaimer">游戏中的食安与卫生内容仅是经营机制，不构成现实餐饮操作建议。白事场景请保持尊重。</p><button className="primary-button wide" onClick={onClose}>知道了，开火</button></section></div>;
+}
+
+function DayWarningDialog({ warnings, onCancel, onConfirm }: { warnings: string[]; onCancel: () => void; onConfirm: () => void }) {
+  return <div className="modal-backdrop"><section className="confirm-dialog day-warning" role="alertdialog" aria-modal="true"><h2>今天还有席没办完</h2><div className="warning-list">{warnings.map((warning) => <p key={warning}>{warning}</p>)}</div><p>现在过夜会按错过处理，已收订金可能要退。</p><div><button className="ghost-button" onClick={onCancel}>再忙一会儿</button><button className="danger-button" onClick={onConfirm}>仍要过夜</button></div></section></div>;
 }
 
 function NewGameDialog({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {

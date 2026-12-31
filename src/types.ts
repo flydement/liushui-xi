@@ -2,7 +2,7 @@ export type EventType = '婚宴' | '寿宴' | '满月/百日' | '升学宴' | '�
 export type DishCategory = '冷盘' | '热炒' | '大菜' | '汤' | '主食' | '甜点';
 export type OrderStatus = 'lead' | 'negotiated' | 'signed' | 'purchased' | 'ready' | 'completed' | 'lost';
 export type Weather = '晴' | '小雨' | '暴雨' | '高温' | '大风';
-export type Venue = '院子' | '祠堂' | '晒场' | '路边';
+export type Venue = '院子' | '祠堂' | '晒场' | '路边' | '县城酒店';
 export type Vehicle = '三轮车' | '面包车' | '厢式货车';
 
 export interface Dish {
@@ -43,6 +43,7 @@ export interface Order {
   prepDone: boolean;
   purchaseCost: number;
   staffCost: number;
+  rentalCost: number;
   extraTables: number;
   score?: number;
   review?: string;
